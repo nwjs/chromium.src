@@ -1668,7 +1668,9 @@ void BrowserView::SetBounds(const gfx::Rect& bounds) {
 
 #if defined(OS_WIN)
 void BrowserView::SetPosition(const gfx::Point& pos) {
-  exclusive_access_context_->ExitFullscreen();
+  if (auto* context = BrowserViewExclusiveAccessContext::From(browser_)) {
+    context->ExitFullscreen();
+  }
   GetWidget()->SetPosition(pos);
 }
 #endif
